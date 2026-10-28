@@ -1,0 +1,37 @@
+name: zeroenergy
+
+plugins:
+  - name: solidity
+  - name: foundry
+  - name: base
+
+dependencies:
+  - name: OpenZeppelin
+    github: OpenZeppelin/openzeppelin-contracts
+    version: 5.2.0
+
+solidity:
+  version: 0.8.24
+  evm_version: cancun
+
+# Base mainnet (upstream) + fork via Anvil (foundry provider)
+base:
+  mainnet:
+    default_provider: node
+  mainnet_fork:
+    default_provider: foundry
+    fork:
+      upstream_provider: node
+
+node:
+  base:
+    mainnet:
+      uri: https://mainnet.base.org
+
+# Anvil fork: connect to a manually-started node (WSL2 hangs on closed-port TCP).
+# Start it with: scripts/start_fork.sh
+foundry:
+  host: http://127.0.0.1:8545
+  manage_process: false
+  request_timeout: 10
+  fork_request_timeout: 30

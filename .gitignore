@@ -1,0 +1,29 @@
+# Python / Ape
+.venv/
+.build/
+.ape/
+__pycache__/
+*.pyc
+.cache/
+.pytest_cache/
+
+# Entornos y secretos
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+keystore/
+secrets/
+*.secret
+
+# Node / Foundry
+node_modules/
+out/
+cache/
+broadcast/
+
+# Logs y temporales
+*.log
+/tmp/
+.DS_Store
