@@ -5,9 +5,15 @@ import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
 
 /// @notice ZERO REC (ZREC) — energy asset. 3 decimals. No max supply.
-/// @dev Differentiated accounting by origin (§3.4). Minting restricted to MINTER_ROLE.
+/// @dev Differentiated accounting by origin (§3.4). The minting role depends on
+///      the origin, so a minter cannot falsify the published aggregates:
+///      PRESALE / MERITS -> GENESIS_MINTER_ROLE (Claim), ENERGY -> ENERGY_MINTER_ROLE
+///      (Energy Issuance). No minting role is granted at construction (§8.2).
 contract ZREC is ERC20, AccessControl {
-    bytes32 public constant MINTER_ROLE = keccak256("MINTER_ROLE");
+    bytes32 public constant GENESIS_MINTER_ROLE =
+        keccak256("GENESIS_MINTER_ROLE");
+    bytes32 public constant ENERGY_MINTER_ROLE =
+        keccak256("ENERGY_MINTER_ROLE");
 
     enum Origin {
         PRESALE,
@@ -22,18 +28,16 @@ contract ZREC is ERC20, AccessControl {
 
     constructor(address admin) ERC20("ZERO REC", "ZREC") {
         _grantRole(DEFAULT_ADMIN_ROLE, admin);
-        _grantRole(MINTER_ROLE, admin);
     }
 
     function decimals() public pure override returns (uint8) {
         return 3;
     }
 
-    function mint(
-        address to,
-        uint256 amount,
-        Origin origin
-    ) external onlyRole(MINTER_ROLE) {
+    function mint(address to, uint256 amount, Origin origin) external {
+        _checkRole(
+            origin == Origin.ENERGY ? ENERGY_MINTER_ROLE : GENESIS_MINTER_ROLE
+        );
         issued[origin] += amount;
         _mint(to, amount);
         emit Minted(to, amount, origin);

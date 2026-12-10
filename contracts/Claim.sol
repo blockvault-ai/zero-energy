@@ -11,8 +11,16 @@ import {IStaking} from "./interfaces/IStaking.sol";
 
 /// @notice Claim — resolves TOKEN ZERO minting rights (Presale) and Merits
 /// allocations against a published Merkle root. Single consumption (invariant I-5).
-/// @dev Leaf amounts are in whole-token units (1 TOKEN ZERO = 1 ZDAO = 1 ZREC);
-///      the contract scales by decimals when minting (ZDAO x1e8, ZREC x1e3).
+/// @dev
+///  - One allocation per (account, kind). Consumption is keyed by that pair, so it
+///    survives any root update: an allocation can never be claimed twice (I-5).
+///  - Leaf = keccak256(bytes.concat(keccak256(abi.encode(account, amount, kind))))
+///    (OpenZeppelin StandardMerkleTree format).
+///  - Root: published once by ROOT_SETTER_ROLE; afterwards it can only be changed
+///    by DEFAULT_ADMIN_ROLE, which must be the governance timelock (§5.6, §8.3).
+///  - Staking target and t0 are immutable; t0 is the staking genesis (TGE).
+///  - Leaf amounts are in whole-token units (1 TOKEN ZERO = 1 ZDAO = 1 ZREC);
+///    the contract scales by decimals when minting (ZDAO x1e8, ZREC x1e3).
 contract Claim is AccessControl {
     bytes32 public constant ROOT_SETTER_ROLE = keccak256("ROOT_SETTER_ROLE");
 
@@ -23,15 +31,18 @@ contract Claim is AccessControl {
 
     ZDAO public immutable zdao;
     ZREC public immutable zrec;
-    IStaking public staking;
+    IStaking public immutable staking;
 
     /// @dev TGE reference date (t0). Claim window is [t0, t0 + WINDOW].
     uint256 public immutable t0;
     uint256 public constant WINDOW = 180 days;
 
     bytes32 public merkleRoot;
-    mapping(bytes32 => bool) public claimed; // leafHash => consumed
+    /// @dev account => kind => consumed. Independent of the tree layout.
+    mapping(address => mapping(Kind => bool)) public claimed;
 
+    event MerkleRootSet(bytes32 indexed root);
+    event MerkleRootUpdated(bytes32 indexed oldRoot, bytes32 indexed newRoot);
     event Claimed(
         address indexed account,
         uint256 amount,
@@ -39,22 +50,41 @@ contract Claim is AccessControl {
         bool indexed asZrec
     );
 
-    constructor(address admin, ZDAO zdao_, ZREC zrec_, uint256 t0_) {
+    /// @param admin Governance timelock (only party able to update a published root).
+    /// @param rootSetter Operator that publishes the initial root (one shot).
+    constructor(
+        address admin,
+        address rootSetter,
+        ZDAO zdao_,
+        ZREC zrec_,
+        IStaking staking_
+    ) {
+        require(address(staking_) != address(0), "Claim: zero staking");
         _grantRole(DEFAULT_ADMIN_ROLE, admin);
-        _grantRole(ROOT_SETTER_ROLE, admin);
+        _grantRole(ROOT_SETTER_ROLE, rootSetter);
         zdao = zdao_;
         zrec = zrec_;
-        t0 = t0_;
-    }
-
-    function setMerkleRoot(bytes32 root) external onlyRole(ROOT_SETTER_ROLE) {
-        merkleRoot = root;
-    }
-
-    function setStaking(
-        IStaking staking_
-    ) external onlyRole(DEFAULT_ADMIN_ROLE) {
         staking = staking_;
+        t0 = staking_.genesis();
+    }
+
+    /// @notice Publish the consolidated allocation root. Callable once.
+    function setMerkleRoot(bytes32 root) external onlyRole(ROOT_SETTER_ROLE) {
+        require(merkleRoot == bytes32(0), "Claim: root already set");
+        require(root != bytes32(0), "Claim: zero root");
+        merkleRoot = root;
+        _revokeRole(ROOT_SETTER_ROLE, msg.sender);
+        emit MerkleRootSet(root);
+    }
+
+    /// @notice Replace a published root. Governance timelock only (§5.6).
+    function updateMerkleRoot(
+        bytes32 root
+    ) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        require(merkleRoot != bytes32(0), "Claim: root not set");
+        require(root != bytes32(0), "Claim: zero root");
+        emit MerkleRootUpdated(merkleRoot, root);
+        merkleRoot = root;
     }
 
     function windowOpen() public view returns (bool) {
@@ -62,49 +92,51 @@ contract Claim is AccessControl {
     }
 
     function leafHash(
-        uint256 index,
         address account,
         uint256 amount,
         Kind kind
     ) public pure returns (bytes32) {
-        return keccak256(abi.encode(index, account, amount, kind));
+        return
+            keccak256(
+                bytes.concat(keccak256(abi.encode(account, amount, kind)))
+            );
     }
 
-    /// @notice Presale: choose ZDAO (asZrec=false) or ZREC (asZrec=true).
+    /// @notice Claim the caller's allocation.
+    ///         Presale: choose ZDAO (asZrec=false) or ZREC (asZrec=true).
     ///         Merits: always ZREC (asZrec must be true), auto-deposited in staking.
     function claim(
-        uint256 index,
-        address account,
         uint256 amount,
         Kind kind,
         bool asZrec,
         bytes32[] calldata proof
     ) external {
         require(windowOpen(), "Claim: window closed");
-        require(account == msg.sender, "Claim: not owner of allocation");
-
-        bytes32 leaf = leafHash(index, account, amount, kind);
-        require(!claimed[leaf], "Claim: already claimed");
+        require(merkleRoot != bytes32(0), "Claim: root not set");
+        require(!claimed[msg.sender][kind], "Claim: already claimed");
         require(
-            MerkleProof.verify(proof, merkleRoot, leaf),
+            MerkleProof.verify(
+                proof,
+                merkleRoot,
+                leafHash(msg.sender, amount, kind)
+            ),
             "Claim: invalid proof"
         );
 
-        claimed[leaf] = true;
+        claimed[msg.sender][kind] = true;
 
         if (kind == Kind.PRESALE) {
             if (asZrec) {
-                zrec.mint(account, amount * 1e3, ZREC.Origin.PRESALE);
+                zrec.mint(msg.sender, amount * 1e3, ZREC.Origin.PRESALE);
             } else {
-                zdao.mint(account, amount * 1e8);
+                zdao.mint(msg.sender, amount * 1e8);
             }
         } else {
             require(asZrec, "Claim: merits must be ZREC");
-            require(address(staking) != address(0), "Claim: staking not set");
             zrec.mint(address(staking), amount * 1e3, ZREC.Origin.MERITS);
-            staking.depositMerits(account, amount * 1e3);
+            staking.depositMerits(msg.sender, amount * 1e3);
         }
 
-        emit Claimed(account, amount, kind, asZrec);
+        emit Claimed(msg.sender, amount, kind, asZrec);
     }
 }
