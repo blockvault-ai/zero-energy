@@ -45,11 +45,19 @@ data "aws_iam_openid_connect_provider" "github" {
 }
 
 # Confianza: solo tokens de GitHub para estos repos y contextos exactos.
+# Se aceptan los dos formatos de `sub`: el clasico (repo:owner/name:...) y el
+# inmutable con IDs (repo:owner@id/name@id:...), que GitHub usa en repos nuevos
+# y que no cambia si se renombra el repo o la organizacion.
+locals {
+  contracts_subjects = compact(["repo:${var.contracts_repo}", var.contracts_repo_immutable == null ? "" : "repo:${var.contracts_repo_immutable}"])
+  frontend_subjects  = compact(["repo:${var.frontend_repo}", var.frontend_repo_immutable == null ? "" : "repo:${var.frontend_repo_immutable}"])
+}
+
 data "aws_iam_policy_document" "trust" {
   for_each = {
-    plan     = ["repo:${var.contracts_repo}:pull_request"]
-    deploy   = ["repo:${var.contracts_repo}:environment:${var.github_environment}"]
-    frontend = ["repo:${var.frontend_repo}:environment:${var.github_environment}"]
+    plan     = [for s in local.contracts_subjects : "${s}:pull_request"]
+    deploy   = [for s in local.contracts_subjects : "${s}:environment:${var.github_environment}"]
+    frontend = [for s in local.frontend_subjects : "${s}:environment:${var.github_environment}"]
   }
 
   statement {

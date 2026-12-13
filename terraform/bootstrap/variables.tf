@@ -22,6 +22,20 @@ variable "frontend_repo" {
   default     = "ZEROEnergyDAO/ZERO-Energy-Frontend-Ultima"
 }
 
+# Formato inmutable del claim `sub` (owner@owner_id/name@repo_id). Se obtiene con:
+#   gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix
+variable "contracts_repo_immutable" {
+  description = "Repo de contratos en formato inmutable (owner@id/name@id). null = solo formato clasico."
+  type        = string
+  default     = "blockvault-ai@115724219/zero-energy@1361211484"
+}
+
+variable "frontend_repo_immutable" {
+  description = "Repo del frontend en formato inmutable (owner@id/name@id). null = solo formato clasico."
+  type        = string
+  default     = "ZEROEnergyDAO@256346898/ZERO-Energy-Frontend-Ultima@1459904522"
+}
+
 variable "github_environment" {
   description = "GitHub Environment que protege los despliegues (aprobacion manual)."
   type        = string
