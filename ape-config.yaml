@@ -11,7 +11,7 @@ dependencies:
     version: 5.2.0
 
 solidity:
-  version: 0.8.24
+  version: 0.8.38
   evm_version: cancun
 
 # Base mainnet (upstream) + fork via Anvil (foundry provider)
@@ -23,10 +23,22 @@ base:
     fork:
       upstream_provider: node
 
+# Demo environment: Anvil fork of Base with its OWN chain id, so a transaction
+# signed against the demo can never be replayed on Base mainnet.
+# Start it with scripts/start_demo.sh, deploy with scripts/deploy_demo.py.
+networks:
+  custom:
+    - name: demo
+      chain_id: 845300
+      ecosystem: base
+      default_provider: node
+
 node:
   base:
     mainnet:
       uri: https://mainnet.base.org
+    demo:
+      uri: http://127.0.0.1:8545
 
 # Anvil fork: connect to a manually-started node (WSL2 hangs on closed-port TCP).
 # Start it with: scripts/start_fork.sh

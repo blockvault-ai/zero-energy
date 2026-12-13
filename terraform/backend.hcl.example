@@ -1,0 +1,7 @@
+# Copiar a backend.hcl con el valor de `terraform -chdir=bootstrap output -raw state_bucket`.
+#   terraform init -backend-config=backend.hcl
+bucket       = "zero-tfstate-<ACCOUNT_ID>"
+key          = "demo/terraform.tfstate"
+region       = "eu-west-1"
+encrypt      = true
+use_lockfile = true

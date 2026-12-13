@@ -1,0 +1,3 @@
+# CI de contratos (.github/workflows/contracts.yml): toolchain del demo + tests.
+-r requirements-demo.txt
+hypothesis==6.170.15

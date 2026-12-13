@@ -1,0 +1,24 @@
+# Copiar a terraform.tfvars (ignorado por git) y ajustar.
+
+region = "eu-west-1"
+
+# RPC de Base con cuota (el publico limita los forks). Se guarda en SSM.
+base_rpc_url = "https://base-mainnet.g.alchemy.com/v2/<API_KEY>"
+
+# Fork reproducible (opcional).
+# fork_block_number = 38000000
+
+# Wallets reales con asignacion Genesis en el demo (MetaMask / WalletConnect).
+demo_claimers = [
+  # "0x0000000000000000000000000000000000000000",
+]
+
+# Reinicio diario del demo (opcional).
+# reset_schedule = "*-*-* 04:00:00"
+
+# Dominio propio (opcional). Sin el: <ip>.sslip.io + dominio de CloudFront.
+# route53_zone_name  = "zero.energy"
+# node_subdomain     = "demo-rpc"
+# frontend_subdomain = "demo"
+
+# acme_email = "ops@zero.energy"

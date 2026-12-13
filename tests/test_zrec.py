@@ -38,6 +38,26 @@ def test_mint_reverts_for_non_minter(zrec, alice):
         zrec.mint(alice.address, 1, 0, sender=alice)
 
 
+def test_admin_has_no_minting_rights(zrec, admin):
+    assert not zrec.hasRole(zrec.GENESIS_MINTER_ROLE(), admin.address)
+    assert not zrec.hasRole(zrec.ENERGY_MINTER_ROLE(), admin.address)
+
+
+def test_genesis_minter_cannot_mint_energy(zrec, admin, bob):
+    """§3.4: a Genesis minter cannot inflate the Energy aggregate."""
+    zrec.grantRole(zrec.GENESIS_MINTER_ROLE(), bob.address, sender=admin)
+    zrec.mint(bob.address, 1, 0, sender=bob)  # PRESALE ok
+    with ape.reverts():
+        zrec.mint(bob.address, 1, 2, sender=bob)  # ENERGY
+
+
+def test_energy_minter_cannot_mint_genesis(zrec, admin, bob):
+    zrec.grantRole(zrec.ENERGY_MINTER_ROLE(), bob.address, sender=admin)
+    zrec.mint(bob.address, 1, 2, sender=bob)
+    with ape.reverts():
+        zrec.mint(bob.address, 1, 1, sender=bob)  # MERITS
+
+
 def test_mint_event(zrec, minter, alice):
     receipt = zrec.mint(alice.address, 1000, 0, sender=minter)
     logs = list(receipt.decode_logs(zrec.Minted))

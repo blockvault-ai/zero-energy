@@ -1,0 +1,212 @@
+#!/bin/bash
+# ZERO demo node bootstrap (Ubuntu 24.04). Rendered by Terraform: node.tf.
+#   Anvil (fork de Base, chain ${chain_id}) en 127.0.0.1:8545
+#   Contratos ZERO desplegados con Ape -> /var/www/zero/zero.runtime.json
+#   Caddy (TLS Let's Encrypt) en https://${node_host}: /rpc y /zero.runtime.json
+# Log: /var/log/zero-setup.log
+set -euxo pipefail
+exec > >(tee -a /var/log/zero-setup.log) 2>&1
+
+# ─── 0. Esperar a la EIP (la subred no asigna IP publica) ─────────────────
+for _ in $(seq 1 120); do
+  TOKEN=$(curl -sf -X PUT http://169.254.169.254/latest/api/token -H "X-aws-ec2-metadata-token-ttl-seconds: 300" || true)
+  IP=$(curl -sf -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/public-ipv4 || true)
+  [ "$IP" = "${eip_public_ip}" ] && break
+  sleep 5
+done
+until curl -sf -o /dev/null https://checkip.amazonaws.com; do sleep 3; done
+
+# ─── 1. Paquetes: Python, Caddy, AWS CLI ─────────────────────────────────
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -y
+apt-get install -y python3-venv python3-dev build-essential git curl unzip jq \
+  debian-keyring debian-archive-keyring apt-transport-https gnupg
+
+curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/gpg.key \
+  | gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt \
+  -o /etc/apt/sources.list.d/caddy-stable.list
+apt-get update -y
+apt-get install -y caddy
+
+curl -sSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o /tmp/awscli.zip
+unzip -qo /tmp/awscli.zip -d /tmp
+/tmp/aws/install --update
+
+# ─── 2. Usuario de servicio y Foundry (Anvil) ────────────────────────────
+id zero >/dev/null 2>&1 || useradd --system --create-home --home-dir /opt/zero --shell /bin/bash zero
+install -d -o zero -g zero /opt/zero/app /var/lib/zero /var/www/zero
+install -d /etc/zero
+sudo -u zero -H bash -c 'curl -sSL https://foundry.paradigm.xyz | bash'
+sudo -u zero -H bash -c '/opt/zero/.foundry/bin/foundryup'
+
+# ─── 3. Contratos: bundle de S3 + Ape + compilacion ──────────────────────
+aws s3 cp "${bundle_s3_uri}" /tmp/zero-contracts.zip --region "${region}"
+rm -rf /opt/zero/app/infra
+sudo -u zero unzip -q /tmp/zero-contracts.zip -d /opt/zero/app/infra
+sudo -u zero -H bash -c '
+  set -euo pipefail
+  cd /opt/zero/app/infra
+  python3 -m venv .venv
+  .venv/bin/pip install -q --upgrade pip
+  .venv/bin/pip install -q -r requirements-demo.txt
+  .venv/bin/ape pm install
+  .venv/bin/ape compile
+'
+
+# ─── 4. Configuracion y scripts de servicio ──────────────────────────────
+cat > /etc/zero/demo.env <<'ENV'
+HOST=127.0.0.1
+PORT=8545
+CHAIN_ID=${chain_id}
+FORK_BLOCK=${fork_block}
+%{ if persist_state ~}
+STATE_FILE=/var/lib/zero/anvil-state.json
+%{ else ~}
+STATE_FILE=
+%{ endif ~}
+PUBLIC_RPC_URL=${public_rpc_url}
+DEMO_CLAIMERS=${demo_claimers}
+PATH=/opt/zero/.foundry/bin:/usr/local/bin:/usr/bin:/bin
+ENV
+
+cat > /usr/local/bin/zero-anvil <<'SH'
+#!/bin/bash
+# El RPC de Base es secreto: se lee de SSM en cada arranque.
+set -euo pipefail
+BASE_RPC="$(aws ssm get-parameter --region "${region}" --name "${rpc_param_name}" \
+  --with-decryption --query Parameter.Value --output text)"
+export BASE_RPC
+exec bash /opt/zero/app/infra/scripts/start_demo.sh
+SH
+
+cat > /usr/local/bin/zero-deploy <<'SH'
+#!/bin/bash
+# Espera al nodo y despliega (si el estado cargado ya tiene contratos, no hace nada).
+set -euo pipefail
+cd /opt/zero/app/infra
+for _ in $(seq 1 150); do
+  curl -sf -X POST -H 'content-type: application/json' \
+    --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' \
+    http://127.0.0.1:8545 >/dev/null && break
+  sleep 2
+done
+exec .venv/bin/ape run deploy_demo --network base:demo:node \
+  --out /var/www/zero/zero.runtime.json \
+  --public-rpc "$PUBLIC_RPC_URL" \
+  --skip-if-deployed
+SH
+
+cat > /usr/local/bin/zero-demo-reset <<'SH'
+#!/bin/bash
+# Reinicia el demo desde cero: fork nuevo + redespliegue.
+set -euo pipefail
+systemctl stop zero-anvil.service
+rm -f /var/lib/zero/anvil-state.json /var/www/zero/zero.runtime.json
+systemctl start zero-anvil.service
+SH
+chmod 755 /usr/local/bin/zero-anvil /usr/local/bin/zero-deploy /usr/local/bin/zero-demo-reset
+
+# ─── 5. systemd ──────────────────────────────────────────────────────────
+cat > /etc/systemd/system/zero-anvil.service <<'UNIT'
+[Unit]
+Description=ZERO demo - Anvil fork of Base
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=zero
+EnvironmentFile=/etc/zero/demo.env
+ExecStart=/usr/local/bin/zero-anvil
+# Cada (re)arranque del nodo relanza el despliegue (idempotente).
+ExecStartPost=+/bin/systemctl --no-block restart zero-deploy.service
+# SIGINT: Anvil vuelca el estado (--state) antes de salir.
+KillSignal=SIGINT
+TimeoutStopSec=60
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+cat > /etc/systemd/system/zero-deploy.service <<'UNIT'
+[Unit]
+Description=ZERO demo - deploy contracts and publish runtime config
+After=zero-anvil.service
+Requires=zero-anvil.service
+
+[Service]
+Type=oneshot
+User=zero
+EnvironmentFile=/etc/zero/demo.env
+ExecStart=/usr/local/bin/zero-deploy
+TimeoutStartSec=900
+UNIT
+
+%{ if reset_schedule != "" ~}
+cat > /etc/systemd/system/zero-demo-reset.service <<'UNIT'
+[Unit]
+Description=ZERO demo - scheduled reset
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/zero-demo-reset
+UNIT
+
+cat > /etc/systemd/system/zero-demo-reset.timer <<'UNIT'
+[Unit]
+Description=ZERO demo - scheduled reset
+
+[Timer]
+OnCalendar=${reset_schedule}
+Persistent=false
+
+[Install]
+WantedBy=timers.target
+UNIT
+%{ endif ~}
+
+# ─── 6. Caddy: TLS + proxy ───────────────────────────────────────────────
+cat > /etc/caddy/Caddyfile <<'CADDY'
+%{ if acme_email != "" ~}
+{
+	email ${acme_email}
+}
+
+%{ endif ~}
+${node_host} {
+	encode zstd gzip
+
+	# JSON-RPC de Anvil (HTTP y WebSocket). Anvil ya responde con CORS *.
+	handle_path /rpc* {
+		reverse_proxy 127.0.0.1:8545
+	}
+
+	# Entorno para el frontend: red, direcciones y pruebas de Merkle.
+	handle /zero.runtime.json {
+		root * /var/www/zero
+		header Access-Control-Allow-Origin "*"
+		header Cache-Control "no-store"
+		file_server
+	}
+
+	handle /health {
+		respond "ok" 200
+	}
+
+	handle {
+		respond "ZERO demo node - RPC: /rpc - runtime: /zero.runtime.json" 200
+	}
+}
+CADDY
+
+systemctl daemon-reload
+systemctl enable --now zero-anvil.service
+%{ if reset_schedule != "" ~}
+systemctl enable --now zero-demo-reset.timer
+%{ endif ~}
+systemctl enable caddy
+systemctl restart caddy
+
+echo "ZERO demo node ready: https://${node_host}"

@@ -1,14 +1,19 @@
 """Merkle tree helpers matching the Claim contract's leaf encoding.
 
-Leaf = keccak256(abi.encode(index, account, amount, kind))
-where kind is uint8 (0 = PRESALE, 1 = MERITS).
+Leaf = keccak256(keccak256(abi.encode(account, amount, kind)))   (OZ StandardMerkleTree)
+where kind is uint8 (0 = PRESALE, 1 = MERITS). Pairs are hashed sorted, as
+OpenZeppelin's MerkleProof expects. An unpaired node is promoted unchanged and
+contributes no proof element at that level.
+
+Claim consumes one allocation per (account, kind): use `build_allocations`, which
+rejects duplicates, to generate production roots.
 """
 from eth_abi import encode
-from eth_utils import keccak
+from eth_utils import keccak, to_checksum_address
 
 
-def leaf_hash(index: int, account: str, amount: int, kind: int) -> bytes:
-    return keccak(encode(["uint256", "address", "uint256", "uint8"], [index, account, amount, kind]))
+def leaf_hash(account: str, amount: int, kind: int) -> bytes:
+    return keccak(keccak(encode(["address", "uint256", "uint8"], [account, amount, kind])))
 
 
 def _pair(a: bytes, b: bytes) -> bytes:
@@ -42,10 +47,20 @@ def merkle_proof(leaves: list[bytes], index: int) -> list[bytes]:
     proof = []
     idx = index
     for level in levels[:-1]:
-        if idx % 2 == 0:
-            sibling = level[idx + 1] if idx + 1 < len(level) else level[idx]
-        else:
-            sibling = level[idx - 1]
-        proof.append(sibling)
+        sibling = idx ^ 1
+        if sibling < len(level):  # an unpaired node is promoted: no element
+            proof.append(level[sibling])
         idx //= 2
     return proof
+
+
+def build_allocations(allocations: list[tuple[str, int, int]]):
+    """(account, amount, kind) list -> (root, {(account, kind): proof}).
+
+    Raises on duplicated (account, kind): Claim would only honour one of them.
+    """
+    keys = [(to_checksum_address(a), k) for a, _, k in allocations]
+    if len(set(keys)) != len(keys):
+        raise ValueError("duplicated (account, kind) allocation")
+    leaves = [leaf_hash(a, amount, k) for a, amount, k in allocations]
+    return merkle_root(leaves), {key: merkle_proof(leaves, i) for i, key in enumerate(keys)}
