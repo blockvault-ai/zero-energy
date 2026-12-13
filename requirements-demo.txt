@@ -1,0 +1,8 @@
+# Minimal, pinned toolchain for the demo server (terraform/ user-data).
+# Same versions as the local .venv where the suites pass.
+eth-ape==0.8.52
+ape-solidity==0.8.7
+ape-foundry==0.8.13
+ape-base==0.8.2
+ape-optimism==0.8.4
+web3==7.16.0
