@@ -150,4 +150,16 @@ sudo zero-demo-reset                                  # demo desde cero
 
 ## Coste aproximado
 
-`t3.medium` (~30 USD/mes) + IP elástica (~4 USD/mes) + disco 20 GB (~2 USD/mes). CloudFront y S3, céntimos. `terraform destroy` lo elimina todo.
+Precios de `eu-west-1`, mes de 730 h (diciembre de 2026). El spot varía; su tope es el precio on-demand.
+
+| Concepto | Antes | Ahora |
+| --- | --- | --- |
+| EC2 | `t3.medium` on-demand, 0,0456 USD/h → **33,3** | `t3.micro` **spot**, ~0,0033 USD/h → **~2,4** (tope 8,3) |
+| IPv4 pública (EIP) | 0,005 USD/h → 3,65 | 3,65 |
+| Disco gp3 | 20 GB → 1,76 | 12 GB → 1,06 |
+| S3, CloudFront, SSM | < 0,1 (capa gratuita permanente de CloudFront: 1 TB y 10 M peticiones) | < 0,1 |
+| **Total** | **~39 USD/mes** | **~7 USD/mes** (máx. ~13) |
+
+- Lo que queda es casi todo fijo: la IPv4 pública (AWS la cobra siempre) y el disco. Parar la instancia de noche solo ahorraría ~2 USD/mes.
+- Coste 0 entre demos: `terraform destroy` (o `-target=aws_instance.node`) y volver a aplicar cuando haga falta (~10 min).
+- T3 en modo `unlimited`: solo se cobran créditos extra si la CPU media de 24 h supera el 10 %; Anvil en reposo está muy por debajo.

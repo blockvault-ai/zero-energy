@@ -13,15 +13,27 @@ variable "environment" {
 # ─── Nodo (Anvil fork de Base) ──────────────────────────────────────────
 
 variable "instance_type" {
-  description = "Tipo de instancia. Anvil guarda el estado en memoria: 4 GB van sobrados para un demo."
+  description = "Tipo de instancia. Anvil en uso usa ~40-200 MB; el pico es la compilacion inicial (~2,5 GB), que se cubre con swap."
   type        = string
-  default     = "t3.medium"
+  default     = "t3.micro"
+}
+
+variable "use_spot" {
+  description = "Instancia spot persistente (~70 % mas barata). Si AWS la interrumpe se detiene y vuelve sola; al arrancar, el demo se redespliega."
+  type        = bool
+  default     = true
+}
+
+variable "swap_gb" {
+  description = "Swap en disco. Solo se nota en la compilacion del primer arranque."
+  type        = number
+  default     = 3
 }
 
 variable "root_volume_gb" {
-  description = "Disco raiz (toolchain de Python, solc, foundry y estado)."
+  description = "Disco raiz (Ubuntu ~3 GB + toolchain ~2 GB + swap)."
   type        = number
-  default     = 20
+  default     = 12
 }
 
 variable "base_rpc_url" {
