@@ -229,6 +229,27 @@ resource "aws_instance" "node" {
   iam_instance_profile   = aws_iam_instance_profile.node.name
   key_name               = var.ssh_key_name
 
+  # Spot persistente: si AWS la interrumpe se DETIENE (disco y EIP intactos) y
+  # se reinicia sola cuando vuelve la capacidad. Al destruir, el provider
+  # cancela la peticion spot. Precio maximo = on-demand.
+  dynamic "instance_market_options" {
+    for_each = var.use_spot ? [1] : []
+    content {
+      market_type = "spot"
+      spot_options {
+        spot_instance_type             = "persistent"
+        instance_interruption_behavior = "stop"
+      }
+    }
+  }
+
+  # "unlimited": T3 en modo standard arranca sin creditos y la compilacion
+  # inicial iria al 10 % de CPU. En reposo Anvil apenas usa CPU, asi que no
+  # hay cargos extra (solo se cobra si la media de 24 h supera el 10 %).
+  credit_specification {
+    cpu_credits = "unlimited"
+  }
+
   # Cambiar contratos, scripts o configuracion reemplaza la instancia (la EIP se conserva).
   user_data_replace_on_change = true
   user_data = templatefile("${path.module}/templates/user-data.sh.tftpl", {
@@ -244,6 +265,7 @@ resource "aws_instance" "node" {
     demo_claimers  = join(",", var.demo_claimers)
     acme_email     = var.acme_email
     eip_public_ip  = aws_eip.node.public_ip
+    swap_gb        = var.swap_gb
   })
 
   metadata_options {

@@ -16,6 +16,18 @@ for _ in $(seq 1 120); do
 done
 until curl -sf -o /dev/null https://checkip.amazonaws.com; do sleep 3; done
 
+# ─── 0b. Swap: la compilacion inicial pica ~2,5 GB (la instancia tiene 1 GB) ──
+%{ if swap_gb > 0 ~}
+if [ ! -f /swapfile ]; then
+  fallocate -l ${swap_gb}G /swapfile
+  chmod 600 /swapfile
+  mkswap /swapfile
+  echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+swapon /swapfile || true
+sysctl -w vm.swappiness=10
+%{ endif ~}
+
 # ─── 1. Paquetes: Python, Caddy, AWS CLI ─────────────────────────────────
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
@@ -48,8 +60,8 @@ sudo -u zero -H bash -c '
   set -euo pipefail
   cd /opt/zero/app/infra
   python3 -m venv .venv
-  .venv/bin/pip install -q --upgrade pip
-  .venv/bin/pip install -q -r requirements-demo.txt
+  .venv/bin/pip install -q --no-cache-dir --upgrade pip
+  .venv/bin/pip install -q --no-cache-dir -r requirements-demo.txt
   .venv/bin/ape pm install
   .venv/bin/ape compile
 '
