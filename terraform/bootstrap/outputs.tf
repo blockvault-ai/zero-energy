@@ -25,11 +25,12 @@ output "github_settings" {
   description = "Valores a cargar en cada repo (Settings → Secrets and variables → Actions → Variables)."
   value       = <<-EOT
     ${var.contracts_repo}
-      AWS_REGION          = ${var.region}
-      AWS_PLAN_ROLE_ARN   = ${aws_iam_role.ci["plan"].arn}
-      AWS_DEPLOY_ROLE_ARN = ${aws_iam_role.ci["deploy"].arn}
-      TF_STATE_BUCKET     = ${aws_s3_bucket.state.id}
-      secret BASE_RPC_URL = <RPC de Base con cuota>
+      variable AWS_REGION        = ${var.region}
+      secret AWS_PLAN_ROLE_ARN   = ${aws_iam_role.ci["plan"].arn}
+      secret AWS_DEPLOY_ROLE_ARN = ${aws_iam_role.ci["deploy"].arn}
+      secret TF_STATE_BUCKET     = ${aws_s3_bucket.state.id}
+      secret BASE_RPC_URL        = <RPC de Base; publico: https://mainnet.base.org>
+      (repo publico: lo que lleva el ID de cuenta va como secreto para que no salga en los logs)
 
     ${var.frontend_repo}
       AWS_REGION            = ${var.region}
