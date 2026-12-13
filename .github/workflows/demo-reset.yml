@@ -1,0 +1,55 @@
+name: demo-reset
+
+# Reinicia el demo desde cero (fork nuevo de Base + redespliegue de contratos)
+# sin reemplazar la instancia. Ejecuta `zero-demo-reset` por SSM y espera a
+# que el nodo publique un zero.runtime.json nuevo.
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: terraform-demo
+  cancel-in-progress: false
+
+jobs:
+  reset:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: demo
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - name: Reset
+        id: reset
+        run: |
+          INSTANCE=$(aws ssm get-parameter --name /zero-demo/node/instance-id --query Parameter.Value --output text)
+          RUNTIME=$(aws ssm get-parameter --name /zero-demo/frontend/runtime-url --query Parameter.Value --output text)
+          START=$(date +%s)
+          CMD=$(aws ssm send-command --instance-ids "$INSTANCE" --document-name AWS-RunShellScript \
+            --comment "ZERO demo reset (${{ github.actor }})" \
+            --parameters 'commands=["/usr/local/bin/zero-demo-reset"]' \
+            --query Command.CommandId --output text)
+          aws ssm wait command-executed --command-id "$CMD" --instance-id "$INSTANCE"
+          echo "runtime=$RUNTIME" >> "$GITHUB_OUTPUT"
+          echo "start=$START" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for redeploy
+        run: |
+          for i in $(seq 1 90); do
+            GEN=$(curl -sf "${{ steps.reset.outputs.runtime }}" | jq -r '.generatedAt // 0' || echo 0)
+            if [ "$GEN" -gt "${{ steps.reset.outputs.start }}" ]; then
+              echo "Redeployed (generatedAt=$GEN)"
+              curl -sf "${{ steps.reset.outputs.runtime }}" | jq '.contracts' >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Timeout waiting for the new runtime config" >&2
+          exit 1

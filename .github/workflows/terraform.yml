@@ -1,0 +1,168 @@
+name: terraform
+
+# PR   → fmt + validate (sin AWS) y plan con el rol de solo lectura, comentado en el PR.
+# master → apply en el environment "demo" (aprobacion manual configurada en GitHub).
+# El bundle del nodo sale de contracts/, scripts/ y tests/utils/: cambiarlos
+# tambien redespliega la instancia.
+
+on:
+  pull_request:
+    paths:
+      - "terraform/**"
+      - "contracts/**"
+      - "scripts/**"
+      - "tests/utils/**"
+      - "ape-config.yaml"
+      - "requirements-demo.txt"
+      - ".github/workflows/terraform.yml"
+  push:
+    branches: [master]
+    paths:
+      - "terraform/**"
+      - "contracts/**"
+      - "scripts/**"
+      - "tests/utils/**"
+      - "ape-config.yaml"
+      - "requirements-demo.txt"
+  workflow_dispatch:
+
+concurrency:
+  group: terraform-demo
+  cancel-in-progress: false
+
+env:
+  TF_VERSION: "1.17.2"
+  TF_IN_AUTOMATION: "1"
+  TF_INPUT: "0"
+  TF_VAR_base_rpc_url: ${{ secrets.BASE_RPC_URL }}
+  TF_VAR_contracts_git_ref: ${{ github.sha }}
+
+defaults:
+  run:
+    working-directory: terraform
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false
+      - run: terraform validate
+      - name: Validate bootstrap
+        working-directory: terraform/bootstrap
+        run: terraform init -backend=false && terraform validate
+
+  plan:
+    needs: validate
+    # Los PR desde forks no reciben token OIDC: el plan solo corre en ramas del repo.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - name: Init
+        run: >-
+          terraform init
+          -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+          -backend-config="key=demo/terraform.tfstate"
+          -backend-config="region=${{ vars.AWS_REGION }}"
+          -backend-config="encrypt=true"
+          -backend-config="use_lockfile=true"
+
+      # -lock=false: el rol de plan no debe bloquear al apply de master.
+      - name: Plan
+        id: plan
+        run: |
+          set -o pipefail
+          terraform plan -var-file=demo.tfvars -lock=false -no-color -out=tfplan | tee plan.log
+          terraform show -no-color tfplan > plan.txt
+
+      # Repo publico: el comentario solo lleva el resumen. El plan completo queda
+      # en el log del job, con el ID de cuenta enmascarado.
+      - name: Comment plan
+        if: always() && steps.plan.outcome != 'skipped'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs')
+            const file = fs.existsSync('terraform/plan.txt') ? 'terraform/plan.txt' : 'terraform/plan.log'
+            const body = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''
+            const summary = (body.match(/^Plan: .*$/m) || body.match(/^No changes\..*$/m) || ['Sin resumen'])[0]
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
+            const marker = '<!-- terraform-plan-demo -->'
+            const text = `${marker}\n### Terraform plan · demo\n**${summary}** (${{ steps.plan.outcome }})\n\nDetalle en el [log del job](${run}).`
+            const { owner, repo } = context.repo
+            const issue_number = context.issue.number
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number })
+            const previous = comments.find((c) => c.body?.includes(marker))
+            if (previous) await github.rest.issues.updateComment({ owner, repo, comment_id: previous.id, body: text })
+            else await github.rest.issues.createComment({ owner, repo, issue_number, body: text })
+
+  apply:
+    needs: validate
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    environment:
+      name: demo
+      url: ${{ steps.out.outputs.frontend_url }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - name: Init
+        run: >-
+          terraform init
+          -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+          -backend-config="key=demo/terraform.tfstate"
+          -backend-config="region=${{ vars.AWS_REGION }}"
+          -backend-config="encrypt=true"
+          -backend-config="use_lockfile=true"
+
+      - name: Plan
+        run: terraform plan -var-file=demo.tfvars -out=tfplan
+
+      - name: Apply
+        run: terraform apply tfplan
+
+      - name: Outputs
+        id: out
+        run: |
+          echo "frontend_url=$(terraform output -raw frontend_url)" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Demo desplegado"
+            echo "- RPC: \`$(terraform output -raw rpc_url)\`"
+            echo "- Runtime: \`$(terraform output -raw runtime_url)\`"
+            echo "- Frontend: $(terraform output -raw frontend_url)"
+            echo ""
+            echo "El nodo tarda 5-8 min en arrancar tras reemplazar la instancia."
+          } >> "$GITHUB_STEP_SUMMARY"
